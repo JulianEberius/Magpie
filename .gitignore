@@ -1,0 +1,11 @@
+build/
+DerivedData/
+*.xcodeproj/
+.DS_Store
+Tests/drive_test
+Tests/drive_test.dSYM/
+.reload-version
+Tests/probes/readtoc
+Tests/probes/tocsizes
+Tests/probes/bigreads
+Tests/probes/pages

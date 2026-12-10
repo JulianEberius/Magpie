@@ -1,0 +1,47 @@
+name: Magpie
+options:
+  bundleIdPrefix: at.wherethingsare
+  deploymentTarget:
+    macOS: "15.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: F9QMYGXL5S
+    CODE_SIGN_STYLE: Automatic
+targets:
+  MagpieDriver:
+    type: driver-extension
+    platform: macOS
+    sources:
+      - path: Driver
+        excludes:
+          - "**/.*.swp"
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie.driver
+        PRODUCT_NAME: at.wherethingsare.magpie.driver
+        SDKROOT: driverkit
+        DRIVERKIT_DEPLOYMENT_TARGET: "24.0"
+        INFOPLIST_FILE: Driver/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Driver/MagpieDriver.entitlements
+        OTHER_LDFLAGS: "-framework DriverKit -framework SCSIControllerDriverKit"
+        GENERATE_INFOPLIST_FILE: NO
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.1"
+  Magpie:
+    type: application
+    platform: macOS
+    sources:
+      - HostApp
+    dependencies:
+      - target: MagpieDriver
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie
+        INFOPLIST_FILE: HostApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: HostApp/Magpie.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_VERSION: "6.0"
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.1"
