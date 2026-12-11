@@ -3,7 +3,7 @@ PROBES = readtoc tocsizes bigreads pages
 
 all: $(PROBES)
 
-%: %.c
+%: %.c reference.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 clean:

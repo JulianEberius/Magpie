@@ -21,7 +21,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie.driver
         PRODUCT_NAME: at.wherethingsare.magpie.driver
         SDKROOT: driverkit
-        DRIVERKIT_DEPLOYMENT_TARGET: "24.0"
+        DRIVERKIT_DEPLOYMENT_TARGET: "27.3"  # software controllers, UserCopyDataBuffer
         INFOPLIST_FILE: Driver/Info.plist
         CODE_SIGN_ENTITLEMENTS: Driver/MagpieDriver.entitlements
         OTHER_LDFLAGS: "-framework DriverKit -framework SCSIControllerDriverKit"

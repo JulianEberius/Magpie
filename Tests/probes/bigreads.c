@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include "reference.h"
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s /dev/rdiskN\n", argv[0]); return 2; }
     int fd = open(argv[1], O_RDONLY);
@@ -28,8 +29,13 @@ int main(int argc, char **argv) {
         dk_cd_read_t rd = {0};
         rd.offset = 0; rd.sectorArea = kCDSectorAreaUser; rd.sectorType = kCDSectorTypeCDDA;
         rd.buffer = buf; rd.bufferLength = (uint32_t)n;
+        memset(buf, 0xEE, n);                   // so an untouched buffer can't pass
         int r = ioctl(fd, DKIOCCDREAD, &rd);
-        printf("cdread %3u sectors (%7zu bytes): %s got=%u\n", secs[i], n, r ? strerror(errno) : "ok", rd.bufferLength);
+        printf("cdread %3u sectors (%7zu bytes): %s got=%u", secs[i], n, r ? strerror(errno) : "ok", rd.bufferLength);
+        if (!r && rd.bufferLength == n)
+            printf(", %s\n", data_verdict(fd, 0, buf, secs[i]));
+        else
+            printf("\n");
         free(buf);
     }
     return 0;

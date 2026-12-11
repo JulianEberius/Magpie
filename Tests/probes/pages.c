@@ -9,12 +9,15 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include "reference.h"
 static void try(int fd, unsigned char *buf, uint32_t len, const char *what) {
     dk_cd_read_t rd = {0};
     rd.offset = 0; rd.sectorArea = kCDSectorAreaUser; rd.sectorType = kCDSectorTypeCDDA;
     rd.buffer = buf; rd.bufferLength = len;
+    memset(buf, 0xEE, len);                     // so an untouched buffer can't pass
     int r = ioctl(fd, DKIOCCDREAD, &rd);
-    printf("%-44s len %6u: %s\n", what, len, r ? strerror(errno) : "ok");
+    if (r) printf("%-44s len %6u: %s\n", what, len, strerror(errno));
+    else   printf("%-44s len %6u: ok, %s\n", what, len, data_verdict(fd, 0, buf, len / 2352));
 }
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s /dev/rdiskN\n", argv[0]); return 2; }
