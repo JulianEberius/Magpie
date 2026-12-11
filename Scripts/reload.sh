@@ -29,6 +29,8 @@ xcodebuild -project Magpie.xcodeproj -scheme Magpie -configuration Debug \
   CURRENT_PROJECT_VERSION=$version \
   build -quiet
 
+# The menu bar app may be running; it ends its bridge and ejects the disc on quit.
+pkill -x Magpie || true
 rm -rf /Applications/Magpie.app
 cp -R build/Build/Products/Debug/Magpie.app /Applications/
 /Applications/Magpie.app/Contents/MacOS/Magpie activate

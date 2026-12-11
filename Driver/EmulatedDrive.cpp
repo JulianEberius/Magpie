@@ -110,6 +110,17 @@ void EmulatedDrive::reset()
     removalPrevented = false;
     unitAttention = false;
     pendingEvent = 2;               // NewMedia
+    noDisc = false;
+}
+
+void EmulatedDrive::setDiscAvailable(bool available)
+{
+    noDisc = !available;
+    if (!available) {
+        present = false; removalPrevented = false; pendingEvent = 3;   // MediaRemoval
+    } else if (!present) {
+        present = true; unitAttention = true; pendingEvent = 2;        // NewMedia
+    }
 }
 
 void EmulatedDrive::generateSector(uint32_t lba, uint8_t * out)
@@ -159,7 +170,7 @@ ScsiResult EmulatedDrive::execute(const uint8_t * cdb, uint8_t * data, size_t ca
     case 0x00: // TEST UNIT READY
         // Test aid: a few polls after an eject the disc is "inserted" again,
         // so `diskutil eject` re-runs media detection without a reload.
-        if (!present && ++pollsSinceEject >= kReinsertAfterPolls) {
+        if (!present && !noDisc && ++pollsSinceEject >= kReinsertAfterPolls) {
             present = true; unitAttention = true; pendingEvent = 2;
         }
         if (!present) return fail(0x02, 0x3A, 0x00);
@@ -193,7 +204,7 @@ ScsiResult EmulatedDrive::execute(const uint8_t * cdb, uint8_t * data, size_t ca
             if (removalPrevented) return fail(0x05, 0x53, 0x02);
             if (present) { present = false; pendingEvent = 3; }   // MediaRemoval
             pollsSinceEject = 0;
-        } else if (loej && start && !present) {
+        } else if (loej && start && !present && !noDisc) {
             present = true; unitAttention = true; pendingEvent = 2; // NewMedia
         }
         return r;

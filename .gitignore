@@ -9,3 +9,4 @@ Tests/probes/readtoc
 Tests/probes/tocsizes
 Tests/probes/bigreads
 Tests/probes/pages
+Daemon/bin/

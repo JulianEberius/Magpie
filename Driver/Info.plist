@@ -40,6 +40,14 @@
 			<string>IOKit</string>
 			<key>IOMatchCategory</key>
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<!-- Used by MagpieController::NewUserClient to create the bridge's connection. -->
+			<key>UserClientProperties</key>
+			<dict>
+				<key>IOClass</key>
+				<string>IOUserUserClient</string>
+				<key>IOUserClass</key>
+				<string>MagpieUserClient</string>
+			</dict>
 		</dict>
 	</dict>
 </dict>

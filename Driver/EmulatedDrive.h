@@ -43,6 +43,11 @@ public:
 
     bool mediumPresent() const { return present; }
 
+    // false: the disc is taken out and stays out (no re-insert after an
+    // eject), until this is called with true. The dext uses the empty drive
+    // while no bridge is attached.
+    void setDiscAvailable(bool available);
+
     // The 2352 bytes of CD-DA audio at `lba` (16-bit little-endian, L/R).
     static void generateSector(uint32_t lba, uint8_t * out);
 
@@ -52,6 +57,7 @@ private:
     bool    unitAttention;       // report "medium may have changed" once
     uint8_t pendingEvent;        // GET EVENT STATUS media event code, 0 if none
     uint8_t pollsSinceEject;     // the fake disc goes back in after a few polls
+    bool    noDisc;              // setDiscAvailable(false): the tray stays empty
 };
 
 } // namespace magpie

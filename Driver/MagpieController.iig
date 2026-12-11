@@ -1,13 +1,17 @@
 // A virtual SCSI controller with no hardware behind it. It matches on
 // IOUserResources and reports one target (ID 0) that identifies as a CD-ROM.
-// In this spike the target answers the commands needed for macOS to attach
-// its optical-drive stack and reports "no medium".
+// While a bridge (the host app) is attached through MagpieUserClient, the
+// target's commands are forwarded to it and completed when it answers.
+// Without a bridge the target is an empty drive.
 
 #ifndef MagpieController_h
 #define MagpieController_h
 
 #include <DriverKit/IOService.iig>
 #include <SCSIControllerDriverKit/IOUserSCSIParallelInterfaceController.iig>
+
+class MagpieUserClient;
+struct MagpieBridgeCompletion;
 
 class MagpieController : public IOUserSCSIParallelInterfaceController
 {
@@ -17,6 +21,12 @@ public:
 
     virtual kern_return_t Start(IOService * provider) override;
     virtual kern_return_t Stop(IOService * provider) override;
+    virtual kern_return_t NewUserClient(uint32_t type, IOUserClient ** userClient) override;
+
+    // Called by MagpieUserClient, in this process.
+    kern_return_t BridgeAttach(MagpieUserClient * client) LOCALONLY;
+    void BridgeDetach(MagpieUserClient * client) LOCALONLY;
+    kern_return_t BridgeComplete(const MagpieBridgeCompletion * header, const uint8_t * data) LOCALONLY;
 
     virtual kern_return_t UserReportHBAHighestLogicalUnitNumber(uint64_t * value) override;
     virtual kern_return_t UserDoesHBASupportSCSIParallelFeature(uint32_t theValue, bool * result) override;

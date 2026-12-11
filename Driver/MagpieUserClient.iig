@@ -1,0 +1,28 @@
+// The bridge's connection to the dext. It only passes calls on to
+// MagpieController, which owns the commands.
+
+#ifndef MagpieUserClient_h
+#define MagpieUserClient_h
+
+#include <DriverKit/IOUserClient.iig>
+
+class MagpieUserClient : public IOUserClient
+{
+public:
+    virtual bool init() override;
+    virtual void free() override;
+
+    virtual kern_return_t Start(IOService * provider) override;
+    virtual kern_return_t Stop(IOService * provider) override;
+
+    virtual kern_return_t ExternalMethod(uint64_t selector,
+                                         IOUserClientMethodArguments * arguments,
+                                         const IOUserClientMethodDispatch * dispatch,
+                                         OSObject * target,
+                                         void * reference) override;
+
+    // Sends one command to the bridge through its registered callback.
+    void SendCommand(const uint64_t * scalars, uint32_t count) LOCALONLY;
+};
+
+#endif /* MagpieUserClient_h */

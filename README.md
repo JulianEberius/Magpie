@@ -16,6 +16,12 @@ Helper daemon          networking (dexts can't open sockets), Bonjour, reconnect
 Linux daemon           runs each CDB against /dev/sr0 via SG_IO
 ```
 
+Built so far: the dext, the daemon with its protocol (see "Daemon" below), and
+a bridge in the host app in place of the helper daemon (see "Bridge" below).
+The whole chain works on one Mac with the fake disc, including losing the
+daemon during a read, see "Bridge". The host app is a menu bar app, see "Menu
+bar app".
+
 ## Layout
 
 - `Driver/MagpieController.*` is a hardware-less
@@ -39,17 +45,21 @@ Linux daemon           runs each CDB against /dev/sr0 via SG_IO
   `--expected DIR` writes the reference PCM per track.
 - `Tests/probes/` holds small tools that talk to the resulting `/dev/rdiskN`
   through the CD ioctls (`make -C Tests/probes`).
-- `HostApp/main.swift` activates or deactivates the dext.
+- `Daemon/` is the daemon and its wire protocol, in Go (see "Daemon" below).
+- `Driver/MagpieUserClient.*` is the bridge's connection to the dext, and
+  `Driver/MagpieBridge.h` describes its two calls.
+- `HostApp/MenuApp.swift` is the menu bar app, `HostApp/Bridge.swift` the
+  bridge, and `HostApp/main.swift` the entry point with the command-line modes.
 - `Scripts/reload.sh` builds, installs and activates, then kills the old dext
   process (sudo). See "Reloading" below.
 
 ## Findings (Apple Silicon, SIP enabled)
 
-**Status, 2026-12-11:** on macOS 27.3 the fake disc mounts as an Audio CD and
-its tracks read bit for bit (finding 4). Findings 1 to 3 were measured on
-macOS 27.2 on 2026-12-10 and 2026-12-11. Findings 2 and 3 describe a blocker
-that 27.3 removes, and the driver settings they mention are no longer in the
-code.
+**Status, 2026-12-11:** on macOS 27.3 the fake disc mounts as an Audio CD, its
+tracks read bit for bit, and the Music app rips it (finding 4). Findings 1 to 3
+were measured on macOS 27.2 on 2026-12-10 and 2026-12-11. Findings 2 and 3
+describe a blocker that 27.3 removes, and the driver settings they mention are
+no longer in the code.
 
 ### 1. A hardware-less SCSI controller dext works
 
@@ -229,8 +239,12 @@ RC (27C47):
   returns EIO although the dext answers GOOD. Lengths 4, 6 and 8 work. The
   cause was not looked into; macOS itself starts with 4 bytes.
 
-Not checked yet: ripping with XLD or Music, eject and re-insert, sleep and
-wake, and reads from more than one client at a time.
+- Music rips it. Importing the disc in the Music app gave three tracks of 0:10,
+  0:20 and 0:30 with rising tones. This was checked by ear and by the track
+  lengths, not against the reference PCM.
+
+Not checked yet: ripping with XLD, eject and re-insert, sleep and wake, and
+reads from more than one client at a time.
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode-27.3-RC.app/Contents/Developer Scripts/reload.sh
@@ -253,6 +267,149 @@ Tests/drive_test --expected /tmp/expected   # then compare with the audio data o
 - A dext's `CFBundleVersion` must be a valid kext version (at most 4 digits in
   the first component), or kernelmanagerd rejects it at activation.
 - macOS loads the dext without an approval prompt in System Settings here.
+
+## Daemon
+
+`Daemon/` is a Go module without dependencies outside the standard library.
+
+- `cmd/magpied` serves a drive on TCP port 9180 and announces it as
+  `_magpie._tcp` over multicast DNS.
+- `cmd/magpiectl` is a test client: `browse`, `info`, `toc`, `rip TRACK FILE`
+  and `cdb` for a raw command.
+- `protocol/` is the wire protocol, described in `Daemon/PROTOCOL.md`.
+- `drive/` is the drive interface. Only `sg_linux.go` (SG_IO) is specific to a
+  system, so a Windows daemon needs one more file of that kind.
+- `drive/emulated` wraps `Driver/EmulatedDrive.cpp`, so the daemon can serve
+  the same fake disc as the dext on a machine without a drive.
+- `discovery/` announces and browses the service. It is a small mDNS responder
+  of its own, IPv4 only.
+
+The daemon passes on only read-type commands plus tray, lock and speed
+control, and has no authentication.
+
+```sh
+make -C Daemon test                 # unit tests
+make -C Daemon all emulated cross   # this machine, with the fake disc, Linux and Windows
+Daemon/bin/magpied-emulated -device emulated &
+Daemon/bin/magpiectl browse
+Daemon/bin/magpiectl rip 1 /tmp/track01.pcm   # compare with Tests/drive_test --expected
+```
+
+Checked on this Mac (2026-12-11) with the fake disc: macOS's `dns-sd` finds the
+service, and all three tracks ripped through the daemon are identical to the
+reference PCM. **Not run yet: the Linux backend.** `sg_linux.go` compiles for
+amd64, arm64 and arm, but has never talked to a drive. The Windows build
+compiles and has no drive backend.
+
+On the Linux machine: copy `Daemon/bin/linux-<arch>/magpied` over and run it as
+a user who may open `/dev/sr0` (usually group `cdrom`).
+
+## Bridge
+
+A dext cannot open sockets, so the host app carries the commands:
+`Magpie bridge HOST[:PORT]` connects to a daemon and to the dext.
+
+- The app opens `MagpieUserClient` and registers an async callback. While it
+  is registered, the controller sends every data-in and no-data command of the
+  target to it as one callback, keeps the task pending, and completes it when
+  the app calls back with status, sense and data. Up to 16 tasks can wait.
+- Without a bridge, and after it leaves, the target is an empty drive
+  (`EmulatedDrive` with `setDiscAvailable(false)`). Commands that were waiting
+  complete with NOT READY, MEDIUM NOT PRESENT.
+- Commands that send data to the drive are answered with ILLEGAL REQUEST in
+  the dext and never forwarded.
+- An abort or reset from the SCSI layer completes the waiting task with
+  ABORTED COMMAND; a late answer from the bridge is dropped. So does a command
+  the bridge reports as not delivered.
+- No task is completed inline: every completion runs on a queue of its own
+  (`completeLater`), see below.
+
+Entitlements (found 2026-12-11 with Xcode 27.3 RC):
+
+- `com.apple.developer.driverkit.userclient-access` on the app "requires
+  approval from Apple" and cannot go in a development profile without it.
+- For development the dext carries
+  `com.apple.developer.driverkit.allow-any-userclient-access` instead. Xcode
+  knows it as the capability "DriverKit Allow Any UserClient (development)".
+  The profile has to be regenerated for it, which needs the Apple account in
+  Xcode. With that done the signed dext carries the entitlement and the app
+  can open the user client.
+
+Checked on macOS 27.3 against `magpied-emulated` on the same Mac
+(`Magpie bridge 127.0.0.1:19180`), 2026-12-11:
+
+- The disc mounts as an Audio CD through dext, bridge and daemon, and all
+  three tracks are identical to the reference PCM. The 64 KB TOC read and
+  READ CD of up to 27 sectors went through the bridge.
+- Stopping the bridge (SIGINT) detaches it cleanly and the dext answers as an
+  empty drive again. macOS does not poll a drive that has a disc, so the old
+  volume stays until the next read, which gets NOT READY and removes it.
+- Starting the bridge again mounts the disc again.
+
+**Losing the daemon during a read** works since build 18: the read fails
+after about a second, the bridge exits, the disc is removed, and a new bridge
+mounts it again. Until then the read hung until the dext process was killed.
+What it took:
+
+- `ParallelTaskCompletion` can block, and while it does the kernel calls back
+  into the dext. Completing a failed read makes the kernel start removing the
+  disc inside that call. So no completion may run on a queue the dext needs
+  to answer the kernel.
+- Completing from the user client's `ExternalMethod` left the whole dext stuck.
+- Completing the local drive's NOT READY answer inline in
+  `UserProcessParallelTask` blocked the controller's default queue: the kernel
+  had retried the failed read while others were in flight. Even
+  `IOServiceOpen` then hung.
+- Now every completion goes through `completeLater` on its own queue: one per
+  pending slot, and a pool of 16 for local answers.
+- The kind of failure answer made no difference: SERVICE_DELIVERY_OR_TARGET_FAILURE
+  (task status 0 or `kSCSITaskStatus_DeliveryFailure`) and CHECK CONDITION
+  hung alike before the fix. The code answers ABORTED COMMAND 0B/08/00;
+  delivery failure was not tried again after the fix.
+- The dext's `os_log` lines were missing from `log show` for builds 15 to 17
+  (cause unknown), so those were judged by behaviour and `ioreg`.
+
+Not checked: timeouts and aborts with a real, slow drive; a network that
+stalls without closing the connection; ripping with Music through the bridge.
+
+## Menu bar app
+
+`Magpie.app` started without arguments is a menu-bar-only app
+(`HostApp/MenuApp.swift`). Its menu:
+
+- shows whether the driver is loaded and activates or deactivates it;
+- lists the `_magpie._tcp` services on the local network (`NWBrowser`);
+- connects the bridge to the one you pick, remembers it, and reconnects to it
+  every 3 seconds while it is on the network and the driver is loaded;
+- "Disconnect" ends the bridge and forgets the source.
+
+macOS does not poll a drive that has a disc. So when the bridge ends
+(Disconnect, Quit, daemon lost) the app runs `diskutil eject` on the disc.
+The bridge is gone by then, so the eject reaches only the dext's local empty
+drive and not the real one.
+
+The bridge watches its socket between commands and uses TCP keepalive (about
+25 s), so it notices a lost daemon without waiting for the next command.
+
+Checked on macOS 27.3 with `magpied-emulated -name magpietest` on the same Mac,
+2026-12-11, the source preselected with
+`defaults write at.wherethingsare.magpie source magpietest`:
+
+- Launching the app mounts the disc within seconds; all three tracks are
+  identical to the reference PCM.
+- Killing the daemon with nothing reading removes the disc after about 10 s;
+  starting it again mounts the disc again and a track is identical.
+- Quitting the app (SIGTERM) during a read ends the read, removes the disc and
+  leaves the dext idle.
+
+**Not checked:** the menu itself was never clicked (picking a source,
+Disconnect, the driver toggle, the status lines), and neither was the local
+network permission prompt. The discovery was against this Mac's own daemon
+only. With `Magpie bridge` on the command line, Ctrl-C during a running
+command can print "Bridge ended" instead of "Bridge stopped".
+
+The command line still works for scripts:
+`Magpie activate | deactivate | bridge HOST[:PORT]`.
 
 ## Reloading
 
