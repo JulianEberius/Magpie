@@ -18,10 +18,11 @@ import (
 
 func main() {
 	hostname, _ := os.Hostname()
-	device := flag.String("device", drive.DefaultPath, "optical drive to serve")
+	device := flag.String("device", drive.DefaultPath, "optical drive to serve: a device node, or on Linux \"auto\" for the first /dev/sr* that opens")
 	listen := flag.String("listen", fmt.Sprintf(":%d", protocol.DefaultPort), "TCP address to listen on")
 	name := flag.String("name", hostname, "name shown to clients")
 	announce := flag.Bool("announce", true, "announce the service with multicast DNS")
+	verbose := flag.Bool("verbose", false, "log every command and its result")
 	flag.Parse()
 
 	if *device == "" {
@@ -56,5 +57,5 @@ func main() {
 		d.Close()
 		os.Exit(0)
 	}()
-	log.Fatal((&server.Server{Drive: d, Name: *name}).Serve(listener))
+	log.Fatal((&server.Server{Drive: d, Name: *name, Verbose: *verbose}).Serve(listener))
 }

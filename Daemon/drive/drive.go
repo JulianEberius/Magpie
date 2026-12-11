@@ -4,6 +4,7 @@
 package drive
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -102,4 +103,53 @@ func Allowed(cdb []byte, hasDataOut bool) bool {
 		return true
 	}
 	return false
+}
+
+// SplitRead breaks a READ CD or READ(10) that asks for more than max bytes
+// into several commands for consecutive sectors, each within max. It returns
+// nil when the request needs no split or cannot be split. A system may limit
+// the size of one transfer (Linux: the queue's max_hw_sectors_kb, 128 KB for
+// a PATA drive) while a client asks for more in one command (macOS: up to
+// 1 MB).
+func SplitRead(req Request, max int) []Request {
+	if req.AllocLen <= max || len(req.DataOut) > 0 || len(req.CDB) < 10 {
+		return nil
+	}
+	var sectors int
+	switch req.CDB[0] {
+	case 0xBE: // READ CD: LBA in bytes 2-5, sector count in bytes 6-8
+		if len(req.CDB) < 12 {
+			return nil
+		}
+		sectors = int(req.CDB[6])<<16 | int(req.CDB[7])<<8 | int(req.CDB[8])
+	case 0x28: // READ(10): LBA in bytes 2-5, sector count in bytes 7-8
+		sectors = int(binary.BigEndian.Uint16(req.CDB[7:9]))
+	default:
+		return nil
+	}
+	if sectors < 2 || req.AllocLen%sectors != 0 {
+		return nil
+	}
+	size := req.AllocLen / sectors // bytes per sector as the client sized its buffer
+	per := max / size
+	if per < 1 {
+		return nil
+	}
+	lba := binary.BigEndian.Uint32(req.CDB[2:6])
+	var parts []Request
+	for done := 0; done < sectors; done += per {
+		n := per
+		if n > sectors-done {
+			n = sectors - done
+		}
+		cdb := append([]byte(nil), req.CDB...)
+		binary.BigEndian.PutUint32(cdb[2:6], lba+uint32(done))
+		if cdb[0] == 0xBE {
+			cdb[6], cdb[7], cdb[8] = byte(n>>16), byte(n>>8), byte(n)
+		} else {
+			binary.BigEndian.PutUint16(cdb[7:9], uint16(n))
+		}
+		parts = append(parts, Request{CDB: cdb, AllocLen: n * size, Timeout: req.Timeout})
+	}
+	return parts
 }

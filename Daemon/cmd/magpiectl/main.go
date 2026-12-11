@@ -144,6 +144,14 @@ type track struct {
 func readTOC(client *protocol.Client) []track {
 	const alloc = 4 + 100*8
 	data := run(client, []byte{0x43, 0, 0, 0, 0, 0, 0, alloc >> 8, alloc & 0xFF, 0}, alloc) // format 0, LBA
+	// The TOC says how long it is. A drive may report the whole buffer as
+	// transferred (seen with a MATSHITA CW-8124 through SG_IO), so do not go
+	// by the number of bytes received.
+	if len(data) >= 2 {
+		if length := int(binary.BigEndian.Uint16(data)) + 2; length < len(data) {
+			data = data[:length]
+		}
+	}
 	var tracks []track
 	for off := 4; off+8 <= len(data); off += 8 {
 		tracks = append(tracks, track{number: data[off+2], lba: binary.BigEndian.Uint32(data[off+4:]), data: data[off+1]&0x04 != 0})

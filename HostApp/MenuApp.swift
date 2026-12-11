@@ -1,64 +1,116 @@
-// The menu bar app: switches the driver extension on and off, lists the Magpie
-// daemons on the local network, and runs the bridge to the chosen one.
+// The menu bar app's state and actions: the driver extension, the Magpie
+// daemons on the local network, and the bridge to the chosen one. The
+// interface is in MenuViews.swift.
 
 import AppKit
 import IOKit
 import Network
+import ServiceManagement
 import SystemExtensions
 
+enum Link: Equatable {
+    case idle
+    case connecting(String)
+    case connected(source: String, drive: String)
+    case failed(source: String, reason: String)
+
+    var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+}
+
 @MainActor
-final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate {
-    private enum Link {
-        case idle
-        case connecting(String)
-        case connected(source: String, drive: String)
-        case failed(source: String, reason: String)
+final class AppModel: NSObject, ObservableObject, OSSystemExtensionRequestDelegate {
+    private var browser: NWBrowser?
+    private var sources: [String: NWEndpoint] = [:] {     // service name → endpoint
+        didSet { publishDrives() }
     }
 
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let menu = NSMenu()
-    private var browser: NWBrowser?
-    private var sources: [String: NWEndpoint] = [:]      // service name → endpoint
-    private var browserProblem: String?
+    /// The drives to list: those on the network, and the chosen one even
+    /// while it is away.
+    @Published private(set) var drives: [String] = []
+    @Published private(set) var browserProblem: String?
 
     /// The source the user picked; kept across launches and reconnected to.
-    private var wanted: String? = UserDefaults.standard.string(forKey: "source") {
-        didSet { UserDefaults.standard.set(wanted, forKey: "source") }
-    }
-    private var link = Link.idle { didSet { updateIcon() } }
-    private var bridge: Bridge?
-    private var attempt = 0                               // invalidates older connection attempts
-    private var retry: Timer?
-    private var driverNote: String?                       // result of the last activation request
-
-    func start() {
-        menu.delegate = self
-        statusItem.menu = menu
-        updateIcon()
-        startBrowsing()
-        retry = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.connectIfWanted() }
+    @Published private(set) var wanted: String? = UserDefaults.standard.string(forKey: "source") {
+        didSet {
+            UserDefaults.standard.set(wanted, forKey: "source")
+            publishDrives()
         }
     }
+    @Published private(set) var link = Link.idle
+    @Published private(set) var driverLoaded = false
+    @Published private(set) var driverNote: String?       // progress or result of the last activation request
+    @Published private(set) var hasDisc = false
+    @Published private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
+
+    private var bridge: Bridge?
+    private var attempt = 0                               // invalidates older connection attempts
+    private var timer: Timer?
+    private var ticks = 0
+
+    func start() {
+        refresh()
+        publishDrives()
+        startBrowsing()
+        // Every second: driver and disc state for the interface. Every third:
+        // connect or reconnect to the chosen drive.
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refresh()
+                self.ticks += 1
+                if self.ticks % 3 == 0 { self.connectIfWanted() }
+            }
+        }
+    }
+
+    /// Reads the driver and disc state from the I/O Registry.
+    func refresh() {
+        let loaded = Self.driverIsLoaded()
+        if loaded != driverLoaded {
+            driverLoaded = loaded
+            driverNote = nil   // the request this note was about has taken effect
+        }
+        let disc = Self.discName() != nil
+        if disc != hasDisc { hasDisc = disc }
+    }
+
+    private func publishDrives() {
+        var names = Set(sources.keys)
+        if let wanted { names.insert(wanted) }
+        let sorted = names.sorted()
+        if sorted != drives { drives = sorted }
+    }
+
+    func isOnNetwork(_ name: String) -> Bool { sources[name] != nil }
 
     func shutDown() {
         attempt += 1
         bridge?.stop()
         bridge = nil
-        Self.ejectStaleDisc()
+        Self.ejectDisc()
     }
 
-    /// macOS does not poll a drive that has a disc, so after the bridge is
-    /// gone it would show the old disc until something reads from it. Eject
-    /// it instead. Call this only without a bridge: the eject then goes to the
-    /// dext's local empty drive, not to the real one.
-    private nonisolated static func ejectStaleDisc() {
+    /// The BSD name of the disc in the Magpie drive ("disk10"), or nil
+    /// without a disc.
+    private nonisolated static func discName() -> String? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MagpieController"))
-        guard service != 0 else { return }
+        guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }
         guard let name = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "BSD Name" as CFString, kCFAllocatorDefault,
-                                                         IOOptionBits(kIORegistryIterateRecursively)) as? String else { return }
-        let whole = name.replacingOccurrences(of: #"s\d+$"#, with: "", options: .regularExpression)
+                                                         IOOptionBits(kIORegistryIterateRecursively)) as? String else { return nil }
+        return name.replacingOccurrences(of: #"s\d+$"#, with: "", options: .regularExpression)
+    }
+
+    /// Ejects the disc as Finder would. With a bridge the eject reaches the
+    /// real drive and opens its tray. Without one it reaches only the dext's
+    /// local empty drive: macOS does not poll a drive that has a disc, so
+    /// after the bridge is gone it would show the old disc until something
+    /// reads from it.
+    private nonisolated static func ejectDisc() {
+        guard let whole = discName() else { return }
         let diskutil = Process()
         diskutil.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
         diskutil.arguments = ["eject", "/dev/" + whole]
@@ -70,22 +122,35 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
 
     // MARK: Driver
 
-    private var driverLoaded: Bool {
+    private nonisolated static func driverIsLoaded() -> Bool {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MagpieController"))
         guard service != 0 else { return false }
         IOObjectRelease(service)
         return true
     }
 
-    @objc private func toggleDriver() {
-        let loaded = driverLoaded
-        if loaded { disconnect(forget: false) }
-        let request = loaded
-            ? OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: driverID, queue: .main)
-            : OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: driverID, queue: .main)
+    func activateDriver() {
+        let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: driverID, queue: .main)
         request.delegate = self
-        driverNote = loaded ? "Deactivating…" : "Activating…"
+        driverNote = "Activating…"
         OSSystemExtensionManager.shared.submitRequest(request)
+    }
+
+    func deactivateDriver() {
+        disconnect(forget: false)
+        let request = OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: driverID, queue: .main)
+        request.delegate = self
+        driverNote = "Deactivating…"
+        OSSystemExtensionManager.shared.submitRequest(request)
+    }
+
+    func setStartsAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("Magpie: changing the login item failed: \(error)")
+        }
+        startsAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     nonisolated func request(_ request: OSSystemExtensionRequest,
@@ -96,7 +161,7 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
 
     nonisolated func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
         MainActor.assumeIsolated {
-            driverNote = "Allow it in System Settings → General → Login Items & Extensions → Driver Extensions"
+            driverNote = "Allow the driver in System Settings → General → Login Items & Extensions → Driver Extensions."
         }
     }
 
@@ -104,7 +169,8 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
                              didFinishWithResult result: OSSystemExtensionRequest.Result) {
         let completed = result == .completed
         MainActor.assumeIsolated {
-            driverNote = completed ? nil : "Takes effect after a restart"
+            driverNote = completed ? nil : "Takes effect after a restart."
+            refresh()
         }
     }
 
@@ -139,16 +205,22 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
         self.browser = browser
     }
 
-    @objc private func pick(_ item: NSMenuItem) {
-        guard let name = item.representedObject as? String else { return }
-        if name == wanted, case .connected = link { return }
+    /// Makes `name` the drive to use and connects to it.
+    func connect(to name: String) {
+        if name == wanted, link != .idle { return }
         disconnect(forget: false)
         wanted = name
         connectIfWanted()
     }
 
-    @objc private func disconnectClicked() {
+    /// Ends the connection and stops reconnecting.
+    func disconnect() {
         disconnect(forget: true)
+    }
+
+    /// Ejects the disc; with a drive connected its tray opens.
+    func eject() {
+        DispatchQueue.global().async { Self.ejectDisc() }
     }
 
     private func disconnect(forget: Bool) {
@@ -158,7 +230,7 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
         bridge = nil
         link = .idle
         if forget { wanted = nil }
-        if had { DispatchQueue.global().async { Self.ejectStaleDisc() } }
+        if had { DispatchQueue.global().async { Self.ejectDisc() } }
     }
 
     /// Connects to the wanted source when it is on the network, the driver is
@@ -218,7 +290,7 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
                             guard let self, self.attempt == mine else { return }
                             self.bridge = nil
                             self.link = .failed(source: source, reason: reason)
-                            DispatchQueue.global().async { Self.ejectStaleDisc() }
+                            DispatchQueue.global().async { Self.ejectDisc() }
                         }
                     }
                 }
@@ -239,77 +311,4 @@ final class MenuApp: NSObject, NSMenuDelegate, OSSystemExtensionRequestDelegate 
         }
     }
 
-    // MARK: Menu
-
-    private func updateIcon() {
-        var connected = false
-        if case .connected = link { connected = true }
-        let image = NSImage(systemSymbolName: connected ? "opticaldisc.fill" : "opticaldisc",
-                            accessibilityDescription: "Magpie")
-        image?.isTemplate = true
-        statusItem.button?.image = image
-    }
-
-    private func addInfo(_ text: String) {
-        let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        menu.addItem(item)
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let loaded = driverLoaded
-
-        addInfo(loaded ? "Driver: active" : "Driver: not active")
-        if let driverNote { addInfo(driverNote) }
-        let toggle = NSMenuItem(title: loaded ? "Deactivate Driver" : "Activate Driver",
-                                action: #selector(toggleDriver), keyEquivalent: "")
-        toggle.target = self
-        menu.addItem(toggle)
-        menu.addItem(.separator())
-
-        addInfo("CD drives on the network")
-        var names = Set(sources.keys)
-        if let wanted { names.insert(wanted) }
-        if names.isEmpty { addInfo(browserProblem.map { "Search failed: \($0)" } ?? "None found") }
-        for name in names.sorted() {
-            let item = NSMenuItem(title: name, action: #selector(pick(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = name
-            item.state = name == wanted ? .on : .off
-            menu.addItem(item)
-            guard name == wanted else { continue }
-            let status: String
-            switch link {
-            case .connected(_, let drive): status = "Connected: \(drive)"
-            case .connecting: status = "Connecting…"
-            case .failed(_, let reason): status = "Not connected: \(reason)"
-            case .idle: status = !loaded ? "Waiting for the driver" : sources[name] == nil ? "Not on the network" : "Not connected"
-            }
-            let line = NSMenuItem(title: status, action: nil, keyEquivalent: "")
-            line.isEnabled = false
-            line.indentationLevel = 1
-            menu.addItem(line)
-        }
-        if wanted != nil {
-            let item = NSMenuItem(title: "Disconnect", action: #selector(disconnectClicked), keyEquivalent: "")
-            item.target = self
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Magpie", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-    }
-}
-
-@MainActor
-final class MenuAppDelegate: NSObject, NSApplicationDelegate {
-    private let menuApp = MenuApp()
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        menuApp.start()
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        menuApp.shutDown()   // so the driver sees the bridge leave
-    }
 }

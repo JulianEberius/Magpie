@@ -48,8 +48,9 @@ bar app".
 - `Daemon/` is the daemon and its wire protocol, in Go (see "Daemon" below).
 - `Driver/MagpieUserClient.*` is the bridge's connection to the dext, and
   `Driver/MagpieBridge.h` describes its two calls.
-- `HostApp/MenuApp.swift` is the menu bar app, `HostApp/Bridge.swift` the
-  bridge, and `HostApp/main.swift` the entry point with the command-line modes.
+- `HostApp/MenuApp.swift` and `HostApp/MenuViews.swift` are the menu bar app,
+  `HostApp/Bridge.swift` the bridge, and `HostApp/main.swift` the entry point
+  with the command-line modes.
 - `Scripts/reload.sh` builds, installs and activates, then kills the old dext
   process (sudo). See "Reloading" below.
 
@@ -297,12 +298,64 @@ Daemon/bin/magpiectl rip 1 /tmp/track01.pcm   # compare with Tests/drive_test --
 
 Checked on this Mac (2026-12-11) with the fake disc: macOS's `dns-sd` finds the
 service, and all three tracks ripped through the daemon are identical to the
-reference PCM. **Not run yet: the Linux backend.** `sg_linux.go` compiles for
-amd64, arm64 and arm, but has never talked to a drive. The Windows build
-compiles and has no drive backend.
+reference PCM. The Windows build compiles and has no drive backend.
 
-On the Linux machine: copy `Daemon/bin/linux-<arch>/magpied` over and run it as
-a user who may open `/dev/sr0` (usually group `cdrom`).
+### On the Linux machine
+
+`Daemon/systemd/install.sh` installs the daemon system-wide: the binary to
+`/usr/local/bin/magpied` and `Daemon/systemd/magpied.service` to
+`/etc/systemd/system`. Copy both files and the binary for the machine
+(`Daemon/bin/linux-<arch>/magpied`) into one directory there and run
+`sudo sh install.sh`; `sudo sh install.sh remove` undoes it. The service runs
+as a throwaway user (`DynamicUser`) whose only extra right is the optical
+drive: group `cdrom` and the `sr` block devices.
+
+`magpied -verbose` logs every command and its answer (successful reads as a
+count), which is how to see what a Mac application asks the drive.
+
+Installed on the test server on 2026-12-11 (Debian 12, 32-bit x86, so
+`bin/linux-386`; drive MATSHITA CD-RW CW-8124 on PATA):
+
+- First as a systemd user service with linger, because the SSH session had no
+  root; that was replaced by the system-wide install.
+- The Mac finds it (`magpiectl browse`, and the menu bar app), although Avahi
+  runs on the same machine. After a daemon restart the menu bar app
+  reconnected by itself.
+- At first the drive answered nothing: every SG_IO returned host status 0x04
+  (DID_BAD_TARGET), from a Python script as well. In libata that means the
+  kernel has the device disabled. Minutes later the kernel had re-detected the
+  drive as `/dev/sr1` (the server was not rebooted; why is open, the kernel
+  log needs root) and the daemon's handle to `/dev/sr0` said "no such device".
+- So `-device auto` (the Linux default) takes the first `/dev/sr*` that
+  opens, and the daemon reopens the drive after losing it. It also starts
+  without a drive.
+- With that the real drive works: INQUIRY, the TOC of an audio CD with 8
+  tracks, and 247 s of track 1 read with `magpiectl rip` in 65 s (stopped by
+  hand; the audio is not silence).
+- **Large reads failed.** Linux refuses an SG_IO with more data than the
+  queue's `max_hw_sectors_kb` (128 KB for this drive) with EIO, and macOS
+  sends larger READ CDs. The daemon now splits READ CD and READ(10) into
+  pieces within that limit (`drive.SplitRead`). Checked: a 100-sector READ CD
+  (235 KB) succeeds and its first 256 bytes match the earlier read.
+- macOS mounts the real disc as an Audio CD through the menu bar app, and
+  Music plays it (seen by the user).
+- Music's import with error correction wrote all 8 tracks with the durations
+  of the disc's tracks; the daemon read about 410 MB without an error. Per
+  track Music sends MODE SENSE page 2A, SET CD SPEED (12x), READ CDs of about
+  190 KB, and SET CD SPEED again. The audio has not been compared against
+  another ripper.
+- An earlier import had written files with metadata and no audio. The first
+  try ran before the split of large reads existed. Why files dated after that
+  fix were still empty is open; an import without error correction has not
+  been tried since.
+- The system-wide service runs as the dynamic user `magpied` with the
+  hardening in the unit, serves the drive, and the Mac reconnected and read
+  the same audio as before. A reboot of the server has not been tried.
+- Plain reads of the mounted disc ran at about 350 to 390 KB/s (roughly 2x).
+  Not looked into.
+- This drive reports the whole buffer as transferred for a READ TOC, so
+  `magpiectl toc` goes by the TOC's own length field.
+- The daemon logs a failing drive once, not on every poll.
 
 ## Bridge
 
@@ -374,14 +427,20 @@ stalls without closing the connection; ripping with Music through the bridge.
 
 ## Menu bar app
 
-`Magpie.app` started without arguments is a menu-bar-only app
-(`HostApp/MenuApp.swift`). Its menu:
+`Magpie.app` started without arguments is a menu-bar-only app. Its state and
+actions are in `HostApp/MenuApp.swift` (`AppModel`), its interface in
+`HostApp/MenuViews.swift` (SwiftUI). Clicking the status item opens a popover:
 
-- shows whether the driver is loaded and activates or deactivates it;
-- lists the `_magpie._tcp` services on the local network (`NWBrowser`);
-- connects the bridge to the one you pick, remembers it, and reconnects to it
-  every 3 seconds while it is on the network and the driver is loaded;
-- "Disconnect" ends the bridge and forgets the source.
+- Without the driver it offers only "Activate Driver".
+- With it, it lists the `_magpie._tcp` services on the local network
+  (`NWBrowser`), each with a switch. Switching one on connects the bridge to
+  it; the app remembers it and reconnects every 3 seconds while it is on the
+  network. Switching it off disconnects and forgets it.
+- The connected drive shows whether a disc is in, with an Eject button. The
+  eject goes through the bridge and opens the real drive's tray (seen by the
+  user on 2026-12-11, then still as a menu item).
+- "Settings…" opens a window with the driver's status, Activate / Deactivate,
+  and "Open Magpie at login" (`SMAppService`).
 
 macOS does not poll a drive that has a disc. So when the bridge ends
 (Disconnect, Quit, daemon lost) the app runs `diskutil eject` on the disc.
@@ -402,11 +461,13 @@ Checked on macOS 27.3 with `magpied-emulated -name magpietest` on the same Mac,
 - Quitting the app (SIGTERM) during a read ends the read, removes the disc and
   leaves the dext idle.
 
-**Not checked:** the menu itself was never clicked (picking a source,
-Disconnect, the driver toggle, the status lines), and neither was the local
-network permission prompt. The discovery was against this Mac's own daemon
-only. With `Magpie bridge` on the command line, Ctrl-C during a running
-command can print "Bridge ended" instead of "Bridge stopped".
+The first interface was a plain menu; the user used it to pick the source and
+to eject. **Not checked** in the popover that replaced it (2026-12-11): the
+switches, the Eject button, the settings window, the login item, the setup
+view without a driver, and how it all looks. After installing it the app
+reconnected to the server by itself. With `Magpie bridge` on the command line,
+Ctrl-C during a running command can print "Bridge ended" instead of "Bridge
+stopped".
 
 The command line still works for scripts:
 `Magpie activate | deactivate | bridge HOST[:PORT]`.

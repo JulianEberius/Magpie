@@ -1,0 +1,32 @@
+# systemd unit for the Magpie daemon. Install with systemd/install.sh.
+# Logs: journalctl -u magpied
+
+[Unit]
+Description=Magpie daemon: serves the CD drive to a Mac on the local network
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# "auto" takes the first /dev/sr* that opens and follows the drive when the
+# kernel re-detects it under another name. Add -verbose to log every command.
+ExecStart=/usr/local/bin/magpied -device auto -listen :9180
+Restart=on-failure
+RestartSec=5
+
+# Runs as a throwaway user whose only extra right is the optical drive
+# (Debian: group "cdrom" owns /dev/sr*).
+DynamicUser=yes
+SupplementaryGroups=cdrom
+DevicePolicy=closed
+DeviceAllow=block-sr rw
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
