@@ -16,6 +16,9 @@ import (
 	"magpie/server"
 )
 
+// version is set by the release build (-ldflags "-X main.version=…").
+var version = "dev"
+
 func main() {
 	hostname, _ := os.Hostname()
 	device := flag.String("device", drive.DefaultPath, "optical drive to serve: a device node, or on Linux \"auto\" for the first /dev/sr* that opens")
@@ -23,7 +26,13 @@ func main() {
 	name := flag.String("name", hostname, "name shown to clients")
 	announce := flag.Bool("announce", true, "announce the service with multicast DNS")
 	verbose := flag.Bool("verbose", false, "log every command and its result")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("magpied", version)
+		return
+	}
 
 	if *device == "" {
 		log.Fatal("no default drive on this system: pass -device")

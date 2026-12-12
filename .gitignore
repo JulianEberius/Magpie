@@ -1,12 +1,23 @@
+# macOS
+.DS_Store
+
+# Xcode: the project is generated from project.yml by xcodegen
 build/
 DerivedData/
 *.xcodeproj/
-.DS_Store
-Tests/drive_test
-Tests/drive_test.dSYM/
+xcuserdata/
+*.dSYM/
+
+# Build counter of Scripts/reload.sh and Scripts/release.sh
 .reload-version
+
+# Daemon builds
+Daemon/bin/
+Daemon/dist/
+
+# Host test and probe binaries
+Tests/drive_test
 Tests/probes/readtoc
 Tests/probes/tocsizes
 Tests/probes/bigreads
 Tests/probes/pages
-Daemon/bin/

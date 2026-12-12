@@ -15,13 +15,15 @@ fi
 
 if [ "${1:-}" = remove ]; then
     systemctl disable --now magpied 2>/dev/null || true
-    rm -f /etc/systemd/system/magpied.service /usr/local/bin/magpied
+    rm -f /etc/systemd/system/magpied.service /usr/local/bin/magpied /usr/local/bin/magpiectl
     systemctl daemon-reload
     echo "magpied removed"
     exit 0
 fi
 
 install -m 755 magpied /usr/local/bin/magpied
+# The test client, when it came along in the archive.
+if [ -f magpiectl ]; then install -m 755 magpiectl /usr/local/bin/magpiectl; fi
 install -m 644 magpied.service /etc/systemd/system/magpied.service
 systemctl daemon-reload
 systemctl enable magpied
