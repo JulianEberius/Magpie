@@ -506,8 +506,10 @@ stapled app. Signing and notarization go through the Apple account Xcode is
 signed in to (`Scripts/ExportOptions.plist`, automatic signing), so no
 certificate or notary credentials have to be set up by hand.
 
-Done by hand on 2026-12-12 (build 21) with the same steps; the script itself
-has not run yet. Result: `spctl` reports "accepted, source=Notarized Developer
+Done by hand on 2026-12-12 (build 21) with the same steps, then with the
+script (build 22, the published 0.1), which also raised the app's minimum
+macOS from 15 to 27.3 so that it does not launch where the driver cannot
+work. Result: `spctl` reports "accepted, source=Notarized Developer
 ID", the ticket is stapled, and app and dext are signed "Developer ID
 Application" with the hardened runtime and only the granted entitlements.
 The driver target needs `SKIP_INSTALL`, or the archive holds the dext as a
@@ -523,6 +525,9 @@ driver's user client, so the granted entitlement works under Developer ID, and
 the bridge connects to the server. The drive was empty, so mounting a disc
 with the release build was not checked, and it has not been installed on a
 second Mac.
+
+macOS asks for the local network permission again for each new build of the
+app here (build 22 was "Local network prohibited" until allowed once more).
 
 Remove it: `/Applications/Magpie.app/Contents/MacOS/Magpie deactivate`. While
 the dext is in use, removal may only finish at the next reboot.

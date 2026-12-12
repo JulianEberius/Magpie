@@ -2,7 +2,7 @@ name: Magpie
 options:
   bundleIdPrefix: at.wherethingsare
   deploymentTarget:
-    macOS: "15.0"
+    macOS: "27.3"  # the driver needs it, so the app does not launch on less
 settings:
   base:
     DEVELOPMENT_TEAM: F9QMYGXL5S
