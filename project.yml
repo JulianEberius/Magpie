@@ -18,13 +18,17 @@ targets:
           - "**/.DS_Store"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie.driver
-        PRODUCT_NAME: at.wherethingsare.magpie.driver
+        # The driver has the plain ID because that is the one Apple granted
+        # for the app's UserClient Access entitlement.
+        PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie
+        PRODUCT_NAME: at.wherethingsare.magpie
         SDKROOT: driverkit
         DRIVERKIT_DEPLOYMENT_TARGET: "27.3"  # software controllers, UserCopyDataBuffer
         INFOPLIST_FILE: Driver/Info.plist
         CODE_SIGN_ENTITLEMENTS: Driver/MagpieDriver.entitlements
         OTHER_LDFLAGS: "-framework DriverKit -framework SCSIControllerDriverKit"
+        ENABLE_HARDENED_RUNTIME: YES  # notarization wants it on the dext too
+        SKIP_INSTALL: YES  # only inside the app; a second product breaks the archive
         GENERATE_INFOPLIST_FILE: NO
         CURRENT_PROJECT_VERSION: 1
         MARKETING_VERSION: "0.1"
@@ -37,7 +41,7 @@ targets:
       - target: MagpieDriver
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie
+        PRODUCT_BUNDLE_IDENTIFIER: at.wherethingsare.magpie.app
         INFOPLIST_FILE: HostApp/Info.plist
         CODE_SIGN_ENTITLEMENTS: HostApp/Magpie.entitlements
         GENERATE_INFOPLIST_FILE: NO

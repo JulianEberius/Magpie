@@ -377,16 +377,22 @@ A dext cannot open sockets, so the host app carries the commands:
 - No task is completed inline: every completion runs on a queue of its own
   (`completeLater`), see below.
 
-Entitlements (found 2026-12-11 with Xcode 27.3 RC):
+Entitlements and bundle IDs (2026-12-12, after Apple granted DriverKit,
+DriverKit Family SCSI Controller and DriverKit UserClient Access):
 
-- `com.apple.developer.driverkit.userclient-access` on the app "requires
-  approval from Apple" and cannot go in a development profile without it.
-- For development the dext carries
-  `com.apple.developer.driverkit.allow-any-userclient-access` instead. Xcode
-  knows it as the capability "DriverKit Allow Any UserClient (development)".
-  The profile has to be regenerated for it, which needs the Apple account in
-  Xcode. With that done the signed dext carries the entitlement and the app
-  can open the user client.
+- The app carries `com.apple.developer.driverkit.userclient-access` with the
+  driver's bundle ID. The kernel compares that list with the bundle ID of the
+  driver being opened.
+- Apple's grant puts `at.wherethingsare.magpie` into that list, for every App
+  ID of the team that has the capability. So the driver has the bundle ID
+  `at.wherethingsare.magpie` and the app `at.wherethingsare.magpie.app`.
+  (Before the grant they were `…magpie.driver` and `…magpie`.)
+- App ID `at.wherethingsare.magpie` (driver) needs DriverKit and DriverKit
+  Family SCSI Controller; `at.wherethingsare.magpie.app` needs System
+  Extension and DriverKit UserClient Access.
+- The development-only
+  `com.apple.developer.driverkit.allow-any-userclient-access` on the dext,
+  used before the grant, is gone.
 
 Checked on macOS 27.3 against `magpied-emulated` on the same Mac
 (`Magpie bridge 127.0.0.1:19180`), 2026-12-11:
@@ -452,7 +458,7 @@ The bridge watches its socket between commands and uses TCP keepalive (about
 
 Checked on macOS 27.3 with `magpied-emulated -name magpietest` on the same Mac,
 2026-12-11, the source preselected with
-`defaults write at.wherethingsare.magpie source magpietest`:
+`defaults write at.wherethingsare.magpie.app source magpietest`:
 
 - Launching the app mounts the disc within seconds; all three tracks are
   identical to the reference PCM.
@@ -491,6 +497,32 @@ Scripts/reload.sh
 ioreg -l -w0 -r -c IOUserSCSIParallelInterfaceController
 make -C Tests/probes && Tests/probes/readtoc /dev/rdisk8
 ```
+
+## Release
+
+`Scripts/release.sh` builds a Release archive, re-signs it with Developer ID,
+has Apple notarize it, and writes `build/release/Magpie-<version>.zip` with the
+stapled app. Signing and notarization go through the Apple account Xcode is
+signed in to (`Scripts/ExportOptions.plist`, automatic signing), so no
+certificate or notary credentials have to be set up by hand.
+
+Done by hand on 2026-12-12 (build 21) with the same steps; the script itself
+has not run yet. Result: `spctl` reports "accepted, source=Notarized Developer
+ID", the ticket is stapled, and app and dext are signed "Developer ID
+Application" with the hardened runtime and only the granted entitlements.
+The driver target needs `SKIP_INSTALL`, or the archive holds the dext as a
+second product and cannot be exported.
+
+Installed on the development Mac, the release driver replaced the development
+one (after the usual `sudo kill` of the old process) and runs signed with
+Developer ID. The release app then could not reach the drive: macOS logged
+"Local network prohibited" for `at.wherethingsare.magpie.app` until the user
+allows it under Privacy & Security → Local Network. The development build
+under the same ID had connected. With the permission the release app opens the
+driver's user client, so the granted entitlement works under Developer ID, and
+the bridge connects to the server. The drive was empty, so mounting a disc
+with the release build was not checked, and it has not been installed on a
+second Mac.
 
 Remove it: `/Applications/Magpie.app/Contents/MacOS/Magpie deactivate`. While
 the dext is in use, removal may only finish at the next reboot.

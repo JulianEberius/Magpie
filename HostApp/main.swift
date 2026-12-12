@@ -6,7 +6,7 @@
 import AppKit
 import SystemExtensions
 
-let driverID = "at.wherethingsare.magpie.driver"
+let driverID = "at.wherethingsare.magpie"
 
 final class Activator: NSObject, OSSystemExtensionRequestDelegate {
     func request(_ request: OSSystemExtensionRequest,

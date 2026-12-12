@@ -35,7 +35,7 @@ rm -rf /Applications/Magpie.app
 cp -R build/Build/Products/Debug/Magpie.app /Applications/
 /Applications/Magpie.app/Contents/MacOS/Magpie activate
 
-old=$(pgrep -f 'at.wherethingsare.magpie.driver.dext/at.wherethingsare.magpie.driver' || true)
+old=$(pgrep -f 'at.wherethingsare.magpie.dext/at.wherethingsare.magpie' || true)
 if [[ -n "$old" ]]; then
   echo "Ending old driver process(es): $old"
   sudo kill $old

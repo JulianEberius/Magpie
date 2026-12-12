@@ -6,7 +6,5 @@
 	<true/>
 	<key>com.apple.developer.driverkit.family.scsicontroller</key>
 	<true/>
-	<key>com.apple.developer.driverkit.allow-any-userclient-access</key>
-	<true/>
 </dict>
 </plist>
